@@ -29,6 +29,7 @@
 #include <linux/atomic.h>
 #include <linux/hung_task.h>
 #include <trace/events/lock.h>
+#include <trace/hooks/lock.h>
 
 #ifndef CONFIG_PREEMPT_RT
 #include "lock_events.h"
@@ -434,6 +435,8 @@ static void rwsem_mark_wake(struct rw_semaphore *sem,
 	long oldcount, woken = 0, adjustment = 0;
 	struct list_head wlist;
 
+	trace_android_vh_rwsem_wake(sem);
+
 	lockdep_assert_held(&sem->wait_lock);
 
 	/*
@@ -748,6 +751,12 @@ static inline bool rwsem_can_spin_on_owner(struct rw_semaphore *sem)
 	    (owner && !(flags & RWSEM_READER_OWNED) && !owner_on_cpu(owner)))
 		ret = false;
 
+	{
+		int vh_ret = ret;
+		trace_android_vh_rwsem_can_spin_on_owner(sem, owner, &vh_ret);
+		ret = (bool)vh_ret;
+	}
+
 	lockevent_cond_inc(rwsem_opt_fail, !ret);
 	return ret;
 }
@@ -1026,6 +1035,8 @@ rwsem_down_read_slowpath(struct rw_semaphore *sem, long count, unsigned int stat
 	 * writer, don't attempt optimistic lock stealing if the lock is
 	 * very likely owned by readers.
 	 */
+	trace_android_vh_rwsem_read_wait_start(sem, _RET_IP_);
+
 	if ((atomic_long_read(&sem->owner) & RWSEM_READER_OWNED) &&
 	    (rcnt > 1) && !(count & RWSEM_WRITER_LOCKED))
 		goto queue;
@@ -1079,9 +1090,17 @@ queue:
 		INIT_LIST_HEAD(&waiter.list);
 		sem->first_waiter = &waiter;
 	} else {
+		{
+			bool already_on_list = false;
+			trace_android_vh_alter_rwsem_list_add(&waiter, current,
+							      &already_on_list);
+			if (already_on_list)
+				goto count_update;
+		}
 		list_add_tail(&waiter.list, &first->list);
 	}
 
+count_update:
 	/* we're now waiting on the lock, but no longer actively locking */
 	count = atomic_long_add_return(adjustment, &sem->count);
 
@@ -1141,6 +1160,8 @@ rwsem_down_write_slowpath(struct rw_semaphore *sem, int state)
 	struct rwsem_waiter waiter, *first;
 	DEFINE_WAKE_Q(wake_q);
 
+	trace_android_vh_rwsem_write_wait_start(sem, _RET_IP_);
+
 	/* do optimistic spinning and steal lock if possible */
 	if (rwsem_can_spin_on_owner(sem) && rwsem_optimistic_spin(sem)) {
 		/* rwsem_optimistic_spin() implies ACQUIRE on success */
@@ -1160,7 +1181,13 @@ rwsem_down_write_slowpath(struct rw_semaphore *sem, int state)
 
 	first = sem->first_waiter;
 	if (first) {
-		list_add_tail(&waiter.list, &first->list);
+		{
+			bool already_on_list = false;
+			trace_android_vh_alter_rwsem_list_add(&waiter, current,
+							      &already_on_list);
+			if (!already_on_list)
+				list_add_tail(&waiter.list, &first->list);
+		}
 		rwsem_cond_wake_waiter(sem, atomic_long_read(&sem->count),
 				       &wake_q);
 		if (!wake_q_empty(&wake_q)) {
@@ -1387,6 +1414,7 @@ static inline void __up_read(struct rw_semaphore *sem)
 	rwsem_clear_reader_owned(sem);
 	tmp = atomic_long_add_return_release(-RWSEM_READER_BIAS, &sem->count);
 	DEBUG_RWSEMS_WARN_ON(tmp < 0, sem);
+	trace_android_vh_rwsem_up_read_end(sem, _RET_IP_);
 	if (trace_contended_release_enabled() && (tmp & RWSEM_FLAG_WAITERS))
 		trace_call__contended_release(sem);
 	if (unlikely((tmp & (RWSEM_LOCK_MASK|RWSEM_FLAG_WAITERS)) ==
@@ -1415,6 +1443,7 @@ static inline void __up_write(struct rw_semaphore *sem)
 	preempt_disable();
 	rwsem_clear_owner(sem);
 	tmp = atomic_long_fetch_add_release(-RWSEM_WRITER_LOCKED, &sem->count);
+	trace_android_vh_rwsem_up_write_end(sem, _RET_IP_);
 	if (unlikely(tmp & RWSEM_FLAG_WAITERS)) {
 		trace_contended_release(sem);
 		rwsem_wake(sem);

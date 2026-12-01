@@ -33,6 +33,7 @@
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/lock.h>
+#include <trace/hooks/lock.h>
 
 #ifndef CONFIG_PREEMPT_RT
 #include "mutex.h"
@@ -213,6 +214,14 @@ __mutex_add_waiter(struct mutex *lock, struct mutex_waiter *waiter,
 
 	hung_task_set_blocker(lock, BLOCKER_TYPE_MUTEX);
 	debug_mutex_add_waiter(lock, waiter, current);
+
+	if (!pos) {
+		bool already_on_list = false;
+		trace_android_vh_alter_mutex_list_add(lock, current,
+						      &already_on_list);
+		if (already_on_list)
+			return;
+	}
 
 	if (pos) {
 		/*
@@ -440,6 +449,8 @@ static inline int mutex_can_spin_on_owner(struct mutex *lock)
 	owner = __mutex_owner(lock);
 	if (owner)
 		retval = owner_on_cpu(owner);
+
+	trace_android_vh_mutex_can_spin_on_owner(lock, owner, &retval);
 
 	/*
 	 * If lock->owner is not set, the mutex has been released. Return true
@@ -674,6 +685,9 @@ __mutex_lock_common(struct mutex *lock, unsigned int state, unsigned int subclas
 		waiter.ww_ctx = ww_ctx;
 
 	lock_contended(&lock->dep_map, ip);
+
+	trace_android_vh_mutex_wait_start(lock, ip);
+	trace_android_vh_record_mutex_lock_starttime(current, ip);
 
 	if (!use_ww_ctx) {
 		/* add waiting tasks to the end of the waitqueue (FIFO): */

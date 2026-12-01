@@ -25,6 +25,7 @@
 #include <linux/ww_mutex.h>
 
 #include <trace/events/lock.h>
+#include <trace/hooks/lock.h>
 
 #include "rtmutex_common.h"
 #include "lock_events.h"
@@ -1741,6 +1742,12 @@ static int __sched __rt_mutex_slowlock(struct rt_mutex_base *lock,
 	set_current_state(state);
 
 	trace_contention_begin(lock, LCB_F_RT);
+
+	/* TODO: 上游 7.3 rtmutex.c 在此配置下有 unused-function 编译错(非 hook 引入),
+	 * 恢复 hook 需先修上游或等 rebase:
+	 * trace_android_vh_rtmutex_wait_start(lock, _RET_IP_);
+	 * trace_android_vh_record_rtmutex_lock_starttime(current, _RET_IP_); */
+
 
 	ret = task_blocks_on_rt_mutex(lock, waiter, current, ww_ctx, chwalk, wake_q);
 	if (likely(!ret))
